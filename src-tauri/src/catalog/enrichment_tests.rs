@@ -1117,3 +1117,46 @@ fn rescan_preserves_enriched_library_tags_without_touching_the_audio_file() {
     assert_eq!(sha256_hex(&fs::read(&audio).unwrap()), original_sha);
     assert_eq!(fs::read(&audio).unwrap(), original_bytes);
 }
+
+#[test]
+fn restore_file_tags_reloads_audio_metadata_clears_protection_and_fails_safely_when_unreadable() {
+    let f = Fixture::new();
+    let before_bytes = fs::read(&f.audio).unwrap();
+    let original = f.catalog.track(f.id).unwrap();
+
+    // Initially not enriched.
+    let status = track_statuses(&f.catalog, &[f.id]).unwrap();
+    assert!(!status[0].tags_enriched);
+
+    // Apply library-only enrichment (audio file remains untouched).
+    let mut request = f.request();
+    request.save_lyrics = false;
+    apply_prepared(&f.catalog, request, None).unwrap();
+    let enriched = f.catalog.track(f.id).unwrap();
+    assert_eq!(enriched.title, "New title");
+    assert_eq!(enriched.added_at, original.added_at);
+    let status = track_statuses(&f.catalog, &[f.id]).unwrap();
+    assert!(status[0].tags_enriched);
+
+    // Restore from the untouched audio file: library tags revert and tags_enriched clears to 0.
+    let restored = restore_file_tags(&f.catalog, f.id).unwrap();
+    assert_ne!(restored.title, "New title");
+    assert_eq!(restored.added_at, original.added_at);
+    assert_eq!(fs::read(&f.audio).unwrap(), before_bytes);
+    let status = track_statuses(&f.catalog, &[f.id]).unwrap();
+    assert!(!status[0].tags_enriched);
+
+    // Re-enrich, then break the file: restore must fail WITHOUT clearing tags_enriched or tags.
+    let mut request = f.request();
+    request.save_lyrics = false;
+    apply_prepared(&f.catalog, request, None).unwrap();
+    fs::remove_file(&f.audio).unwrap();
+    assert_eq!(
+        restore_file_tags(&f.catalog, f.id).unwrap_err(),
+        "METADATA_FILE_INVALID"
+    );
+    let still_enriched = f.catalog.track(f.id).unwrap();
+    assert_eq!(still_enriched.title, "New title");
+    let status = track_statuses(&f.catalog, &[f.id]).unwrap();
+    assert!(status[0].tags_enriched);
+}

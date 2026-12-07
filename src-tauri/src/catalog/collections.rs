@@ -5,9 +5,11 @@
 //! `playlists` / `playlist_tracks`; the `tracks` table (and therefore the music
 //! files on disk) is never touched.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 
 use super::db::now_secs;
 
@@ -213,7 +215,6 @@ pub fn add_to_playlist(conn: &Connection, playlist_id: i64, track_id: i64) -> Re
 
 /// Append many tracks in order, skipping those already in the playlist, in one
 /// transaction. Returns how many were added.
-#[cfg(test)]
 pub fn add_many_to_playlist(
     conn: &Connection,
     playlist_id: i64,
@@ -307,6 +308,316 @@ fn renumber(conn: &Connection, playlist_id: i64) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+// ------------------------------------------------------------ M3U / M3U8 I/O
+
+const MAX_M3U_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImportPlaylistResult {
+    pub playlist_id: i64,
+    pub name: String,
+    pub imported: usize,
+    pub skipped: usize,
+}
+
+fn decode_m3u_text(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    let mut detector = chardetng::EncodingDetector::new();
+    detector.feed(bytes, true);
+    let encoding = detector.guess(None, true);
+    let (decoded, _, _) = encoding.decode(bytes);
+    decoded.into_owned()
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn parse_m3u(bytes: &[u8]) -> (Option<String>, Vec<String>) {
+    let text = decode_m3u_text(bytes);
+    let mut playlist_name = None;
+    let mut entries = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#PLAYLIST:") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() && playlist_name.is_none() {
+                playlist_name = Some(trimmed.to_owned());
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        entries.push(line.to_owned());
+    }
+    (playlist_name, entries)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(
+                    out.components().next_back(),
+                    None | Some(Component::RootDir) | Some(Component::Prefix(_))
+                ) {
+                    out.pop();
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn normalize_key(raw: &str) -> String {
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let replaced = stripped.replace('/', "\\");
+    normalize_lexical(Path::new(&replaced))
+        .to_string_lossy()
+        .to_lowercase()
+}
+
+fn parent_file_key(raw: &str) -> Option<(String, String)> {
+    let normalized = raw.replace('\\', "/");
+    let mut parts = normalized.rsplit('/').filter(|segment| !segment.is_empty());
+    let file = parts.next()?.to_lowercase();
+    let parent = parts.next()?.to_lowercase();
+    Some((parent, file))
+}
+
+fn resolve_entry_path(base_dir: &Path, entry: &str) -> String {
+    let cleaned = if let Some(rest) = entry.strip_prefix("file:///") {
+        percent_decode(rest)
+    } else if let Some(rest) = entry.strip_prefix("file://") {
+        percent_decode(rest)
+    } else {
+        entry.to_owned()
+    };
+    let os_like = cleaned.replace('/', "\\");
+    let path = Path::new(&os_like);
+    let is_windows_abs = os_like.as_bytes().get(1) == Some(&b':') || os_like.starts_with(r"\\");
+    if is_windows_abs || path.is_absolute() {
+        normalize_key(&os_like)
+    } else {
+        let joined = base_dir.join(path);
+        normalize_key(&joined.to_string_lossy())
+    }
+}
+
+fn next_available_playlist_name(conn: &Connection, base: &str) -> Result<String, String> {
+    let trimmed = base.trim();
+    let base_name = if trimmed.is_empty() {
+        "导入歌单"
+    } else {
+        trimmed
+    };
+    if ensure_unique_name(conn, base_name, None).is_ok() {
+        return Ok(base_name.to_owned());
+    }
+    for n in 2..=999 {
+        let candidate = format!("{base_name} ({n})");
+        if ensure_unique_name(conn, &candidate, None).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    Err("无法生成唯一歌单名称".into())
+}
+
+/// Imports an M3U/M3U8 playlist file by matching entries against existing library tracks.
+/// Never modifies audio files or the playlist file on disk.
+pub fn import_m3u(conn: &Connection, file_path: &Path) -> Result<ImportPlaylistResult, String> {
+    let meta = std::fs::symlink_metadata(file_path).map_err(|_| "无法读取歌单文件".to_string())?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err("请选择有效的 M3U 或 M3U8 文件".into());
+    }
+    if meta.len() as usize > MAX_M3U_BYTES {
+        return Err("歌单文件过大（上限 8 MB）".into());
+    }
+    let bytes = std::fs::read(file_path).map_err(|_| "读取歌单文件失败".to_string())?;
+    let (directive_name, entries) = parse_m3u(&bytes);
+    if entries.is_empty() {
+        return Err("歌单文件中没有有效歌曲条目".into());
+    }
+
+    let mut exact_index: HashMap<String, i64> = HashMap::new();
+    let mut fallback_index: HashMap<(String, String), Option<i64>> = HashMap::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT id, path FROM tracks")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (id, path) = row.map_err(|e| e.to_string())?;
+            exact_index.insert(normalize_key(&path), id);
+            if let Some(key) = parent_file_key(&path) {
+                fallback_index
+                    .entry(key)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(id));
+            }
+        }
+    }
+
+    let base_dir = file_path.parent().unwrap_or_else(|| Path::new(""));
+    let mut matched = Vec::new();
+    let mut seen = HashSet::new();
+    let mut skipped = 0usize;
+    for entry in &entries {
+        let resolved = resolve_entry_path(base_dir, entry);
+        let found = exact_index.get(&resolved).copied().or_else(|| {
+            parent_file_key(entry).and_then(|key| fallback_index.get(&key).copied().flatten())
+        });
+        if let Some(id) = found {
+            if seen.insert(id) {
+                matched.push(id);
+            }
+        } else {
+            skipped += 1;
+        }
+    }
+    if matched.is_empty() {
+        return Err("歌单文件中没有匹配到音乐库内的歌曲".into());
+    }
+
+    let raw_name = directive_name.unwrap_or_else(|| {
+        file_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("导入歌单")
+            .to_owned()
+    });
+    let name = next_available_playlist_name(conn, &raw_name)?;
+    let playlist_id = create_playlist(conn, &name)?;
+    let imported = add_many_to_playlist(conn, playlist_id, &matched)?;
+    Ok(ImportPlaylistResult {
+        playlist_id,
+        name,
+        imported,
+        skipped,
+    })
+}
+
+fn format_export_path(dest_dir: &Path, track_path: &str) -> String {
+    let dest_key = normalize_key(&dest_dir.to_string_lossy());
+    let track_key = normalize_key(track_path);
+    let prefix = if dest_key.ends_with('\\') {
+        dest_key.clone()
+    } else {
+        format!("{dest_key}\\")
+    };
+    if !dest_key.is_empty() && track_key.starts_with(&prefix) {
+        let raw_clean = track_path.strip_prefix(r"\\?\").unwrap_or(track_path);
+        let normalized_raw = normalize_lexical(Path::new(&raw_clean.replace('/', "\\")));
+        let normalized_dest = normalize_lexical(dest_dir);
+        let dest_count = normalized_dest.components().count();
+        let rel: Vec<String> = normalized_raw
+            .components()
+            .skip(dest_count)
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if !rel.is_empty() {
+            return rel.join("/");
+        }
+    }
+    track_path.to_owned()
+}
+
+pub fn playlist_name(conn: &Connection, playlist_id: i64) -> Result<String, String> {
+    conn.query_row(
+        "SELECT name FROM playlists WHERE id = ?1",
+        [playlist_id],
+        |r| r.get::<_, String>(0),
+    )
+    .map_err(|_| "歌单不存在或已被删除".to_string())
+}
+
+/// Exports a playlist as UTF-8 M3U8. Uses relative `/` paths when exporting inside the same
+/// directory tree as the tracks, otherwise writes the track's full path.
+pub fn export_m3u8(conn: &Connection, playlist_id: i64, dest_path: &Path) -> Result<usize, String> {
+    let name = playlist_name(conn, playlist_id)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.path, t.title, t.artist, t.duration_ms
+             FROM playlist_tracks pt
+             JOIN tracks t ON t.id = pt.track_id
+             WHERE pt.playlist_id = ?1
+             ORDER BY pt.position",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([playlist_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)? as u64,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut content = String::from("#EXTM3U\n");
+    content.push_str(&format!("#PLAYLIST:{}\n", name.replace(['\r', '\n'], " ")));
+    let dest_dir = dest_path.parent().unwrap_or_else(|| Path::new(""));
+    let mut count = 0usize;
+    for row in rows {
+        let (path, title, artist, duration_ms) = row.map_err(|e| e.to_string())?;
+        let secs = (duration_ms / 1000) as i64;
+        let display = if artist.trim().is_empty() {
+            title.replace(['\r', '\n'], " ")
+        } else {
+            format!(
+                "{} - {}",
+                artist.replace(['\r', '\n'], " "),
+                title.replace(['\r', '\n'], " ")
+            )
+        };
+        content.push_str(&format!("#EXTINF:{secs},{display}\n"));
+        content.push_str(&format_export_path(dest_dir, &path));
+        content.push('\n');
+        count += 1;
+    }
+
+    let temp = dest_path.with_extension("m3u8.tmp");
+    std::fs::write(&temp, content.as_bytes()).map_err(|_| "写入歌单文件失败".to_string())?;
+    if std::fs::rename(&temp, dest_path).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return Err("保存歌单文件失败".into());
+    }
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -470,5 +781,75 @@ mod tests {
         let pl = create_playlist(&conn, "ok").unwrap();
         assert!(rename_playlist(&conn, pl, "").is_err());
         assert_eq!(list_playlists(&conn)[0].name, "ok");
+    }
+
+    #[test]
+    fn m3u8_export_and_import_roundtrip_handles_relative_and_cross_device_paths() {
+        let dir = std::env::temp_dir().join(format!("mm-m3u8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let conn = db::open_in_memory();
+        let make = |rel: &str, title: &str, artist: &str| Track {
+            id: 0,
+            path: dir.join(rel).to_string_lossy().into_owned(),
+            title: title.into(),
+            artist: artist.into(),
+            album: "专辑".into(),
+            album_artist: String::new(),
+            genre: String::new(),
+            year: None,
+            track_number: None,
+            disc_number: None,
+            duration_ms: 215_000,
+            album_source: AlbumSource::Tag,
+            added_at: 0,
+        };
+        db::upsert_tracks(
+            &conn,
+            &[
+                make(r"周杰伦\晴天.flac", "晴天", "周杰伦"),
+                make(r"陈奕迅\十年.mp3", "十年", "陈奕迅"),
+            ],
+        )
+        .unwrap();
+        let tracks = db::load_tracks(&conn).unwrap();
+        let jay_id = tracks.iter().find(|t| t.title == "晴天").unwrap().id;
+        let eason_id = tracks.iter().find(|t| t.title == "十年").unwrap().id;
+
+        let pl = create_playlist(&conn, "华语精选").unwrap();
+        add_many_to_playlist(&conn, pl, &[jay_id, eason_id]).unwrap();
+
+        let exported = dir.join("华语精选.m3u8");
+        assert_eq!(export_m3u8(&conn, pl, &exported).unwrap(), 2);
+        let text = std::fs::read_to_string(&exported).unwrap();
+        assert!(text.starts_with("#EXTM3U\n#PLAYLIST:华语精选\n"));
+        assert!(text.contains("周杰伦/晴天.flac"));
+        assert!(text.contains("陈奕迅/十年.mp3"));
+
+        // Re-importing the exported file auto-deduplicates the playlist name and keeps order.
+        let imported = import_m3u(&conn, &exported).unwrap();
+        assert_eq!(imported.name, "华语精选 (2)");
+        assert_eq!(imported.imported, 2);
+        assert_eq!(imported.skipped, 0);
+        assert_eq!(
+            playlist_track_ids(&conn, imported.playlist_id),
+            vec![jay_id, eason_id]
+        );
+
+        // Cross-device Android-style paths with UTF-8 BOM and one missing entry.
+        let phone_m3u = dir.join("手机歌单.m3u8");
+        let bom_content = "\u{FEFF}#EXTM3U\r\n#EXTINF:215,陈奕迅 - 十年\r\n/storage/emulated/0/Music/陈奕迅/十年.mp3\r\n/storage/emulated/0/Music/不存在/缺歌.flac\r\n";
+        std::fs::write(&phone_m3u, bom_content.as_bytes()).unwrap();
+        let phone_res = import_m3u(&conn, &phone_m3u).unwrap();
+        assert_eq!(phone_res.name, "手机歌单");
+        assert_eq!(phone_res.imported, 1);
+        assert_eq!(phone_res.skipped, 1);
+        assert_eq!(
+            playlist_track_ids(&conn, phone_res.playlist_id),
+            vec![eason_id]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

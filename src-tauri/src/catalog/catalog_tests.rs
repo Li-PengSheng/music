@@ -283,3 +283,94 @@ fn initialization_failure_is_retryable_and_poison_is_reported() {
     assert!(error.contains("初始化锁已毒化"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn multi_term_search_matches_across_tags_path_genre_format_and_year() {
+    let dir = std::env::temp_dir().join(format!("mm-search-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let catalog = Catalog::new(dir.join("library.db"));
+    let conn = catalog.connection().unwrap();
+    let make = |path: &str,
+                title: &str,
+                artist: &str,
+                album: &str,
+                album_artist: &str,
+                genre: &str,
+                year: Option<u32>| library::Track {
+        id: 0,
+        path: path.into(),
+        title: title.into(),
+        artist: artist.into(),
+        album: album.into(),
+        album_artist: album_artist.into(),
+        genre: genre.into(),
+        year,
+        track_number: None,
+        disc_number: None,
+        duration_ms: 200_000,
+        album_source: library::AlbumSource::Tag,
+        added_at: 0,
+    };
+    db::upsert_tracks(
+        &conn,
+        &[
+            make(
+                r"E:\Music\周杰伦\晴天.flac",
+                "晴天",
+                "周杰伦",
+                "叶惠美",
+                "周杰伦",
+                "Mandopop",
+                Some(2003),
+            ),
+            make(
+                r"E:\Music\来源备选\陈奕迅 - 十年.mp3",
+                "十年",
+                "陈奕迅",
+                "黑白灰",
+                "Various Artists",
+                "Cantopop",
+                Some(2003),
+            ),
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let search = |s: &str| {
+        catalog
+            .query(Query {
+                search: s.into(),
+                ..Default::default()
+            })
+            .unwrap()
+    };
+
+    // Multi-keyword across artist + title + format extension
+    let r = search("周杰伦 晴天 flac");
+    assert_eq!(r.total, 1);
+    assert_eq!(r.tracks[0].title, "晴天");
+
+    // Folder path + format
+    let r = search("来源备选 mp3");
+    assert_eq!(r.total, 1);
+    assert_eq!(r.tracks[0].title, "十年");
+
+    // Year + genre
+    assert_eq!(search("2003").total, 2);
+    let r = search("2003 Mandopop");
+    assert_eq!(r.total, 1);
+    assert_eq!(r.tracks[0].title, "晴天");
+
+    // Album artist
+    let r = search("Various Artists");
+    assert_eq!(r.total, 1);
+    assert_eq!(r.tracks[0].title, "十年");
+
+    // Literal LIKE wildcards stay escaped
+    assert_eq!(search("%").total, 0);
+    assert_eq!(search("_").total, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

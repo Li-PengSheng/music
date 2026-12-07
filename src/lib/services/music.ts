@@ -176,6 +176,7 @@ export interface ApplyEnrichmentRequest {
 export interface MetadataStatus {
   track_id: number;
   enrichment_ignored: boolean;
+  tags_enriched?: boolean;
   missing_artist: boolean;
   missing_album: boolean;
   missing_cover: boolean | null;
@@ -199,6 +200,8 @@ export const searchMetadataCandidates = (
   });
 export const applyMetadataEnrichment = (payload: ApplyEnrichmentRequest) =>
   invoke<LibraryTrack>('metadata_apply_enrichment', { payload });
+export const restoreFileTags = (trackId: number) =>
+  invoke<LibraryTrack>('metadata_restore_file_tags', { trackId });
 // Every library cover request goes through one bounded loader: null results mean "no cover" and are
 // kept; error codes (file missing or unreadable, IPC failure) get limited retries and are never kept as null.
 const covers = createCoverLoader({ terminal: (code) => code === 'cover-not-in-library' });
@@ -264,6 +267,15 @@ export const removeFromPlaylist = (playlistId: number, trackId: number) =>
     name: null,
     trackId,
   });
+export interface ImportPlaylistResult {
+  playlist_id: number;
+  name: string;
+  imported: number;
+  skipped: number;
+}
+export const importPlaylist = () => invoke<ImportPlaylistResult | null>('library_playlist_import');
+export const exportPlaylist = (playlistId: number) =>
+  invoke<number | null>('library_playlist_export', { playlistId });
 export const reorderPlaylist = (playlistId: number, from: number, to: number) =>
   invoke<void>('library_playlist_edit', { action: 'reorder', playlistId, from, to });
 export const queueAction = (

@@ -245,6 +245,171 @@ mod tests {
             1
         );
     }
+    #[test]
+    fn shuffle_plays_full_cycle_without_repeats_and_previous_follows_history() {
+        let mut c = Controller::new();
+        c.random = 0x1234_5678_9abc_def1;
+        let make = |i: usize| Track {
+            path: format!("track-{i:03}.flac"),
+            title: format!("Track {i}"),
+            artist: String::new(),
+            album: String::new(),
+            duration_ms: 3000,
+        };
+        c.queue = (0..100).map(make).collect();
+        c.track = Some(c.queue[0].clone());
+        c.execute(Action::Mode("shuffle".into())).unwrap();
+
+        let mut played = vec![c.track.as_ref().unwrap().path.clone()];
+        for _ in 0..99 {
+            let idx = c.next_index(false).expect("expected next shuffle track");
+            let next_track = c.queue[idx].clone();
+            played.push(next_track.path.clone());
+            c.track = Some(next_track);
+        }
+        let unique: std::collections::HashSet<&str> = played.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), 100, "all 100 tracks must play once per round");
+
+        // Start of round 2 must not immediately repeat the last track of round 1.
+        let round2_first_idx = c.next_index(false).expect("round 2 first track");
+        let round2_first = c.queue[round2_first_idx].clone();
+        assert_ne!(
+            Some(round2_first.path.as_str()),
+            played.last().map(String::as_str)
+        );
+        played.push(round2_first.path.clone());
+        c.track = Some(round2_first);
+
+        // Previous must walk back through exact played history, including across the round boundary.
+        let mut backed_up = Vec::new();
+        for expected in played[..played.len() - 1].iter().rev() {
+            let prev_idx = c
+                .next_index(true)
+                .expect("expected previous track in history");
+            let prev_track = c.queue[prev_idx].clone();
+            assert_eq!(&prev_track.path, expected);
+            backed_up.push(prev_track.path.clone());
+            c.track = Some(prev_track);
+        }
+        // Reaching start of history returns None instead of jumping randomly.
+        assert_eq!(c.next_index(true), None);
+
+        // Stepping forward replays the exact tracks we backed up from.
+        for expected in played.iter().skip(1).take(5) {
+            let next_idx = c.next_index(false).expect("expected forward track");
+            let next_track = c.queue[next_idx].clone();
+            assert_eq!(&next_track.path, expected);
+            c.track = Some(next_track);
+        }
+    }
+    #[test]
+    fn shuffle_play_next_preserves_remaining_cycle() {
+        let mut c = Controller::new();
+        c.random = 0xfeed_face_cafe_beef;
+        let make = |path: &str| Track {
+            path: path.into(),
+            title: path.into(),
+            artist: String::new(),
+            album: String::new(),
+            duration_ms: 3000,
+        };
+        c.queue = vec![make("a"), make("b"), make("c"), make("d"), make("e")];
+        c.track = Some(make("a"));
+        c.execute(Action::Mode("shuffle".into())).unwrap();
+
+        let original_upcoming = c.shuffle_upcoming.clone();
+        assert_eq!(original_upcoming.len(), 4);
+        let target = original_upcoming.last().unwrap().clone();
+        let expected_tail: Vec<String> = original_upcoming
+            .iter()
+            .filter(|p| *p != &target)
+            .cloned()
+            .collect();
+
+        c.execute(Action::PlayNext(make(&target))).unwrap();
+
+        let first_idx = c.next_index(false).unwrap();
+        assert_eq!(c.queue[first_idx].path, target);
+        c.track = Some(c.queue[first_idx].clone());
+
+        let mut remaining = Vec::new();
+        for _ in 0..expected_tail.len() {
+            let idx = c.next_index(false).unwrap();
+            let t = c.queue[idx].clone();
+            remaining.push(t.path.clone());
+            c.track = Some(t);
+        }
+        assert_eq!(remaining, expected_tail);
+    }
+    #[test]
+    fn session_restores_shuffle_state_and_accepts_legacy_json() {
+        let dir =
+            std::env::temp_dir().join(format!("music-mine-shuffle-session-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        let _ = std::fs::remove_file(&path);
+
+        let track = |name: &str| Track {
+            path: fixture(name).to_string_lossy().into_owned(),
+            title: name.into(),
+            artist: String::new(),
+            album: String::new(),
+            duration_ms: 3000,
+        };
+        let flac = track("tone.flac");
+        let mp3 = track("tone.mp3");
+        let wav = track("tone.wav");
+
+        let mut c = Controller::new();
+        c.attach_session(path.clone()).unwrap();
+        c.execute(Action::Volume(0.)).unwrap();
+        c.execute(Action::Replace(vec![
+            flac.clone(),
+            mp3.clone(),
+            wav.clone(),
+        ]))
+        .unwrap();
+        c.execute(Action::Mode("shuffle".into())).unwrap();
+        let expected_next = c.shuffle_upcoming[0].clone();
+        c.execute(Action::Next).unwrap();
+        let played_second = c.track.as_ref().unwrap().path.clone();
+        assert_eq!(played_second, expected_next);
+        let expected_third = c.shuffle_upcoming[0].clone();
+        c.execute(Action::Stop).unwrap();
+
+        let mut restored = Controller::new();
+        restored.attach_session(path.clone()).unwrap();
+        assert_eq!(restored.mode, "shuffle");
+        assert_eq!(
+            restored.track.as_ref().map(|t| t.path.as_str()),
+            Some(played_second.as_str())
+        );
+        let prev_idx = restored.next_index(true).unwrap();
+        assert_eq!(restored.queue[prev_idx].path, flac.path);
+        restored.track = Some(restored.queue[prev_idx].clone());
+        let fwd1 = restored.next_index(false).unwrap();
+        assert_eq!(restored.queue[fwd1].path, played_second);
+        restored.track = Some(restored.queue[fwd1].clone());
+        let fwd2 = restored.next_index(false).unwrap();
+        assert_eq!(restored.queue[fwd2].path, expected_third);
+
+        // Verify backward compatibility with legacy session JSON without shuffle fields.
+        let legacy = serde_json::json!({
+            "queue": [flac, mp3],
+            "current": null,
+            "position": 0,
+            "volume": 0.2,
+            "mode": "shuffle",
+            "offset": 0
+        });
+        std::fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
+        let mut legacy_restored = Controller::new();
+        legacy_restored.attach_session(path.clone()).unwrap();
+        assert_eq!(legacy_restored.mode, "shuffle");
+        assert_eq!(legacy_restored.queue.len(), 2);
+
+        let _ = std::fs::remove_file(&path);
+    }
 }
 #[derive(Clone, Serialize)]
 pub struct PlayerSnapshot {
@@ -293,6 +458,8 @@ pub enum Action {
     PlayNext(Track),
     Offset(i64),
 }
+const MAX_SHUFFLE_HISTORY: usize = 500;
+
 pub struct Controller {
     listen_session: u64,
     listen_seek: u64,
@@ -307,6 +474,9 @@ pub struct Controller {
     saved: String,
     last_save: std::time::Instant,
     random: u64,
+    shuffle_history: Vec<String>,
+    shuffle_upcoming: Vec<String>,
+    suppress_shuffle_open: bool,
 }
 impl Controller {
     pub fn new() -> Self {
@@ -328,6 +498,9 @@ impl Controller {
                 .unwrap_or_default()
                 .as_nanos() as u64
                 | 1,
+            shuffle_history: Vec::new(),
+            shuffle_upcoming: Vec::new(),
+            suppress_shuffle_open: false,
         }
     }
     pub fn execute(&mut self, action: Action) -> Result<PlayerSnapshot, String> {
@@ -357,8 +530,18 @@ impl Controller {
                         return self.execute(Action::Start(t.path.clone().into()));
                     }
                 }
+                let prev_history = self.shuffle_history.clone();
+                let prev_upcoming = self.shuffle_upcoming.clone();
                 if let Some(index) = self.next_index(false) {
-                    return self.execute(Action::Start(self.queue[index].path.clone().into()));
+                    let path = self.queue[index].path.clone().into();
+                    self.suppress_shuffle_open = true;
+                    let result = self.execute(Action::Start(path));
+                    self.suppress_shuffle_open = false;
+                    if result.is_err() {
+                        self.shuffle_history = prev_history;
+                        self.shuffle_upcoming = prev_upcoming;
+                    }
+                    return result;
                 }
             }
         }
@@ -392,13 +575,17 @@ impl Controller {
             }
             Action::Enqueue(track) => {
                 if !self.queue.iter().any(|t| t.path == track.path) {
+                    let path = track.path.clone();
                     self.queue.push(track);
+                    self.insert_shuffle_upcoming(path);
                 }
             }
             Action::EnqueueMany(tracks) => {
                 for track in tracks {
                     if !self.queue.iter().any(|t| t.path == track.path) {
+                        let path = track.path.clone();
                         self.queue.push(track);
+                        self.insert_shuffle_upcoming(path);
                     }
                 }
             }
@@ -411,28 +598,60 @@ impl Controller {
                 }
                 let first = queue.first().ok_or("没有可播放的歌曲")?.path.clone();
                 self.queue = queue;
-                return self.execute(Action::Start(first.into()));
+                self.shuffle_history.clear();
+                self.shuffle_upcoming.clear();
+                if self.mode == "shuffle" {
+                    let mut rest: Vec<String> =
+                        self.queue.iter().skip(1).map(|t| t.path.clone()).collect();
+                    self.shuffle_slice(&mut rest);
+                    self.shuffle_upcoming = rest;
+                }
+                self.suppress_shuffle_open = true;
+                let result = self.execute(Action::Start(first.into()));
+                self.suppress_shuffle_open = false;
+                return result;
             }
             Action::ClearUpcoming => {
                 let current = self.track.as_ref().map(|t| t.path.clone());
                 self.queue.retain(|t| Some(&t.path) == current.as_ref());
+                self.shuffle_history.clear();
+                self.shuffle_upcoming.clear();
             }
             Action::Remove(path) => {
                 self.queue.retain(|t| t.path != path);
+                self.shuffle_history.retain(|p| p != &path);
+                self.shuffle_upcoming.retain(|p| p != &path);
             }
             Action::Next | Action::Previous => {
+                let prev_history = self.shuffle_history.clone();
+                let prev_upcoming = self.shuffle_upcoming.clone();
                 let index = self
                     .next_index(matches!(action, Action::Previous))
                     .ok_or("已经到达队列边界")?;
                 let path = PathBuf::from(&self.queue[index].path);
-                self.execute(Action::Open(path))?;
+                self.suppress_shuffle_open = true;
+                let open_result = self.execute(Action::Open(path));
+                self.suppress_shuffle_open = false;
+                if let Err(err) = open_result {
+                    self.shuffle_history = prev_history;
+                    self.shuffle_upcoming = prev_upcoming;
+                    return Err(err);
+                }
                 return self.execute(Action::Play);
             }
             Action::Mode(mode) => {
                 if !["sequential", "shuffle", "repeat_one", "repeat_all"].contains(&mode.as_str()) {
                     return Err("无效播放模式".into());
                 }
-                self.mode = mode;
+                if self.mode != mode {
+                    self.mode = mode;
+                    self.shuffle_history.clear();
+                    if self.mode == "shuffle" {
+                        self.rebuild_shuffle_upcoming();
+                    } else {
+                        self.shuffle_upcoming.clear();
+                    }
+                }
             }
             Action::Offset(value) => {
                 if !(-60_000..=60_000).contains(&value) {
@@ -453,13 +672,25 @@ impl Controller {
                 self.queue.insert(target, track);
             }
             Action::PlayNext(track) => {
-                self.queue.retain(|t| t.path != track.path);
+                let next_path = track.path.clone();
+                self.queue.retain(|t| t.path != next_path);
                 let index = self
                     .track
                     .as_ref()
                     .and_then(|t| self.queue.iter().position(|q| q.path == t.path))
                     .map_or(0, |i| i + 1);
                 self.queue.insert(index, track);
+                if self.mode == "shuffle" {
+                    let current_path = self.track.as_ref().map(|t| t.path.as_str());
+                    if current_path != Some(next_path.as_str()) {
+                        self.sync_shuffle_state();
+                        if self.shuffle_upcoming.is_empty() && self.queue.len() > 1 {
+                            self.rebuild_shuffle_upcoming();
+                        }
+                        self.shuffle_upcoming.retain(|p| p != &next_path);
+                        self.shuffle_upcoming.insert(0, next_path);
+                    }
+                }
             }
             Action::State => {}
             Action::Open(path) => {
@@ -500,9 +731,13 @@ impl Controller {
                 };
                 self.engine.prepare(path, track.duration_ms, 0);
                 let status = self.engine.synchronize()?;
+                let previous_path = self.track.as_ref().map(|t| t.path.clone());
                 self.track = if status.current_path.as_deref() == Some(track.path.as_str()) {
                     if !self.queue.iter().any(|t| t.path == track.path) {
                         self.queue.push(track.clone());
+                    }
+                    if !self.suppress_shuffle_open {
+                        self.record_shuffle_jump(previous_path, &track.path);
                     }
                     Some(track)
                 } else {
@@ -589,8 +824,79 @@ struct Session {
     volume: f32,
     mode: String,
     offset: i64,
+    #[serde(default)]
+    shuffle_history: Vec<String>,
+    #[serde(default)]
+    shuffle_upcoming: Vec<String>,
 }
 impl Controller {
+    fn next_random(&mut self) -> u64 {
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 7;
+        self.random ^= self.random << 17;
+        self.random
+    }
+    fn shuffle_slice<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            let j = (self.next_random() as usize) % (i + 1);
+            items.swap(i, j);
+        }
+    }
+    fn rebuild_shuffle_upcoming(&mut self) {
+        let current = self.track.as_ref().map(|t| t.path.as_str());
+        let mut upcoming: Vec<String> = self
+            .queue
+            .iter()
+            .filter(|t| Some(t.path.as_str()) != current)
+            .map(|t| t.path.clone())
+            .collect();
+        self.shuffle_slice(&mut upcoming);
+        self.shuffle_upcoming = upcoming;
+    }
+    fn sync_shuffle_state(&mut self) {
+        let current = self.track.as_ref().map(|t| t.path.as_str());
+        self.shuffle_history
+            .retain(|p| self.queue.iter().any(|t| &t.path == p));
+        let mut seen = std::collections::HashSet::with_capacity(self.shuffle_upcoming.len());
+        self.shuffle_upcoming.retain(|p| {
+            Some(p.as_str()) != current
+                && self.queue.iter().any(|t| &t.path == p)
+                && seen.insert(p.clone())
+        });
+    }
+    fn push_shuffle_history(&mut self, path: String) {
+        if self.shuffle_history.last().map(String::as_str) != Some(path.as_str()) {
+            self.shuffle_history.push(path);
+            if self.shuffle_history.len() > MAX_SHUFFLE_HISTORY {
+                let excess = self.shuffle_history.len() - MAX_SHUFFLE_HISTORY;
+                self.shuffle_history.drain(..excess);
+            }
+        }
+    }
+    fn insert_shuffle_upcoming(&mut self, path: String) {
+        if self.mode != "shuffle" {
+            return;
+        }
+        if self.track.as_ref().map(|t| t.path.as_str()) == Some(path.as_str()) {
+            return;
+        }
+        if self.shuffle_upcoming.iter().any(|p| p == &path) {
+            return;
+        }
+        let pos = (self.next_random() as usize) % (self.shuffle_upcoming.len() + 1);
+        self.shuffle_upcoming.insert(pos, path);
+    }
+    fn record_shuffle_jump(&mut self, previous_path: Option<String>, next_path: &str) {
+        if self.mode != "shuffle" {
+            return;
+        }
+        if let Some(prev) = previous_path {
+            if prev != next_path {
+                self.push_shuffle_history(prev);
+            }
+        }
+        self.shuffle_upcoming.retain(|p| p != next_path);
+    }
     fn next_index(&mut self, previous: bool) -> Option<usize> {
         let len = self.queue.len();
         if len == 0 {
@@ -604,10 +910,33 @@ impl Controller {
             return Some(0);
         };
         if self.mode == "shuffle" && len > 1 {
-            self.random ^= self.random << 13;
-            self.random ^= self.random >> 7;
-            self.random ^= self.random << 17;
-            return Some((i + 1 + self.random as usize % (len - 1)) % len);
+            self.sync_shuffle_state();
+            let current_path = self.queue[i].path.clone();
+            if previous {
+                while let Some(prev_path) = self.shuffle_history.pop() {
+                    if prev_path == current_path {
+                        continue;
+                    }
+                    if let Some(idx) = self.queue.iter().position(|t| t.path == prev_path) {
+                        if !self.shuffle_upcoming.iter().any(|p| p == &current_path) {
+                            self.shuffle_upcoming.insert(0, current_path);
+                        }
+                        return Some(idx);
+                    }
+                }
+                return None;
+            }
+            if self.shuffle_upcoming.is_empty() {
+                self.rebuild_shuffle_upcoming();
+            }
+            if let Some(next_path) = self.shuffle_upcoming.first().cloned() {
+                self.shuffle_upcoming.remove(0);
+                if let Some(idx) = self.queue.iter().position(|t| t.path == next_path) {
+                    self.push_shuffle_history(current_path);
+                    return Some(idx);
+                }
+            }
+            return None;
         }
         if previous {
             i.checked_sub(1)
@@ -644,6 +973,18 @@ impl Controller {
                     self.track = Some(track);
                 }
             }
+            if self.mode == "shuffle" {
+                self.shuffle_history = session.shuffle_history;
+                if self.shuffle_history.len() > MAX_SHUFFLE_HISTORY {
+                    let excess = self.shuffle_history.len() - MAX_SHUFFLE_HISTORY;
+                    self.shuffle_history.drain(..excess);
+                }
+                self.shuffle_upcoming = session.shuffle_upcoming;
+                self.sync_shuffle_state();
+            } else {
+                self.shuffle_history.clear();
+                self.shuffle_upcoming.clear();
+            }
         }
         self.session_path = Some(path);
         Ok(())
@@ -659,6 +1000,8 @@ impl Controller {
             volume: s.volume,
             mode: self.mode.clone(),
             offset: self.offset,
+            shuffle_history: self.shuffle_history.clone(),
+            shuffle_upcoming: self.shuffle_upcoming.clone(),
         })
         .map_err(|e| e.to_string())?;
         if json != self.saved {

@@ -296,6 +296,7 @@ pub fn run() {
             commands::catalog::metadata_track_statuses,
             commands::catalog::metadata_set_enrichment_ignored,
             commands::catalog::metadata_apply_enrichment,
+            commands::catalog::metadata_restore_file_tags,
             commands::catalog::library_cover,
             commands::catalog::library_thumb,
             commands::catalog::library_queue_thumb,
@@ -304,6 +305,8 @@ pub fn run() {
             commands::catalog::library_favorite,
             commands::catalog::library_playlist,
             commands::catalog::library_playlist_edit,
+            commands::catalog::library_playlist_import,
+            commands::catalog::library_playlist_export,
             commands::catalog::library_remove_folder,
             commands::catalog::library_queue,
             commands::catalog::library_queue_tracks

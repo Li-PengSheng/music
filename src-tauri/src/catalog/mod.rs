@@ -22,7 +22,7 @@ fn row_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         added_at: r.get(12)?,
     })
 }
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -216,15 +216,22 @@ impl Catalog {
         Ok(tracks)
     }
     pub fn query(&self, q: Query) -> Result<Page, String> {
+        const MAX_SEARCH_TERMS: usize = 8;
         let conn = self.connection()?;
         // All user values are bound parameters; LIKE metacharacters are literal search text.
-        let pattern = format!(
-            "%{}%",
-            q.search
-                .replace('!', "!!")
-                .replace('%', "!%")
-                .replace('_', "!_")
-        );
+        let search_patterns: Vec<String> = q
+            .search
+            .split_whitespace()
+            .take(MAX_SEARCH_TERMS)
+            .map(|term| {
+                format!(
+                    "%{}%",
+                    term.replace('!', "!!")
+                        .replace('%', "!%")
+                        .replace('_', "!_")
+                )
+            })
+            .collect();
         let order = match q.sort.as_str() {
             "title" => "t.title COLLATE NOCASE,t.id",
             "artist" => "t.artist COLLATE NOCASE,t.id",
@@ -232,7 +239,6 @@ impl Catalog {
             "duration" => "t.duration_ms,t.id",
             _ => "t.added_at DESC,t.id DESC",
         };
-        let filter = "FROM tracks t WHERE (t.title LIKE ?1 ESCAPE '!' OR t.artist LIKE ?1 ESCAPE '!' OR t.album LIKE ?1 ESCAPE '!') AND (?2=0 OR EXISTS(SELECT 1 FROM favorites f WHERE f.track_id=t.id)) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM playlist_tracks p WHERE p.track_id=t.id AND p.playlist_id=?3)) AND (?4 IS NULL OR t.id IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.artist=?5) AND (?6 IS NULL OR COALESCE((SELECT ignored FROM enrichment_cache e WHERE e.track_id=t.id),0)=?6)";
         let tracks = if q.album.is_some() {
             db::load_tracks(&conn)?
         } else {
@@ -252,44 +258,69 @@ impl Catalog {
             )
             .unwrap()
         });
+
+        let mut filter = String::from(
+            "FROM tracks t WHERE (?1=0 OR EXISTS(SELECT 1 FROM favorites f WHERE f.track_id=t.id)) \
+             AND (?2 IS NULL OR EXISTS(SELECT 1 FROM playlist_tracks p WHERE p.track_id=t.id AND p.playlist_id=?2)) \
+             AND (?3 IS NULL OR t.id IN (SELECT value FROM json_each(?3))) \
+             AND (?4 IS NULL OR t.artist=?4) \
+             AND (?5 IS NULL OR COALESCE((SELECT ignored FROM enrichment_cache e WHERE e.track_id=t.id),0)=?5)",
+        );
+        let mut base_params: Vec<rusqlite::types::Value> = vec![
+            rusqlite::types::Value::Integer(i64::from(q.favorite)),
+            q.playlist
+                .map(rusqlite::types::Value::Integer)
+                .unwrap_or(rusqlite::types::Value::Null),
+            album_ids
+                .map(rusqlite::types::Value::Text)
+                .unwrap_or(rusqlite::types::Value::Null),
+            q.artist
+                .map(rusqlite::types::Value::Text)
+                .unwrap_or(rusqlite::types::Value::Null),
+            q.enrichment_ignored
+                .map(|v| rusqlite::types::Value::Integer(i64::from(v)))
+                .unwrap_or(rusqlite::types::Value::Null),
+        ];
+        for pattern in search_patterns {
+            let idx = base_params.len() + 1;
+            filter.push_str(&format!(
+                " AND (t.title LIKE ?{idx} ESCAPE '!' \
+                 OR t.artist LIKE ?{idx} ESCAPE '!' \
+                 OR t.album LIKE ?{idx} ESCAPE '!' \
+                 OR t.album_artist LIKE ?{idx} ESCAPE '!' \
+                 OR t.genre LIKE ?{idx} ESCAPE '!' \
+                 OR t.path LIKE ?{idx} ESCAPE '!' \
+                 OR CAST(COALESCE(t.year, '') AS TEXT) LIKE ?{idx} ESCAPE '!')"
+            ));
+            base_params.push(rusqlite::types::Value::Text(pattern));
+        }
+
         let total = conn
             .query_row(
                 &format!("SELECT COUNT(*) {filter}"),
-                params![
-                    pattern,
-                    q.favorite,
-                    q.playlist,
-                    album_ids,
-                    q.artist,
-                    q.enrichment_ignored
-                ],
+                rusqlite::params_from_iter(base_params.iter()),
                 |r| r.get::<_, usize>(0),
             )
             .map_err(|e| e.to_string())?;
         let order = if q.playlist.is_some() {
-            "(SELECT position FROM playlist_tracks p WHERE p.track_id=t.id AND p.playlist_id=?3)"
+            "(SELECT position FROM playlist_tracks p WHERE p.track_id=t.id AND p.playlist_id=?2)"
         } else {
             order
         };
+        let limit_idx = base_params.len() + 1;
+        let offset_idx = base_params.len() + 2;
+        let mut page_params = base_params;
+        page_params.push(rusqlite::types::Value::Integer(q.limit.clamp(1, 200) as i64));
+        page_params.push(rusqlite::types::Value::Integer(
+            q.offset.min(i64::MAX as usize) as i64,
+        ));
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT {FIELDS} {filter} ORDER BY {order} LIMIT ?7 OFFSET ?8"
+                "SELECT {FIELDS} {filter} ORDER BY {order} LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
             ))
             .map_err(|e| e.to_string())?;
         let tracks = stmt
-            .query_map(
-                params![
-                    pattern,
-                    q.favorite,
-                    q.playlist,
-                    album_ids,
-                    q.artist,
-                    q.enrichment_ignored,
-                    q.limit.clamp(1, 200),
-                    q.offset.min(i64::MAX as usize)
-                ],
-                row_track,
-            )
+            .query_map(rusqlite::params_from_iter(page_params.iter()), row_track)
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;

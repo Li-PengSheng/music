@@ -245,6 +245,7 @@ fn query_variants(
 pub struct MetadataStatus {
     pub track_id: i64,
     pub enrichment_ignored: bool,
+    pub tags_enriched: bool,
     pub missing_artist: bool,
     pub missing_album: bool,
     pub missing_cover: Option<bool>,
@@ -271,12 +272,18 @@ pub fn track_statuses(catalog: &Catalog, ids: &[i64]) -> Result<Vec<MetadataStat
         .tracks_by_ids(ids)
         .map_err(|_| err("METADATA_DATABASE"))?;
     let conn = catalog.connection().map_err(|_| err("METADATA_DATABASE"))?;
+    let ids_json = serde_json::to_string(ids).map_err(|_| err("METADATA_IDS_INVALID"))?;
     let mut stmt = conn.prepare("SELECT track_id FROM enrichment_cache WHERE ignored<>0 AND track_id IN (SELECT value FROM json_each(?1))").map_err(|_| err("METADATA_DATABASE"))?;
     let ignored = stmt
-        .query_map(
-            [serde_json::to_string(ids).map_err(|_| err("METADATA_IDS_INVALID"))?],
-            |r| r.get::<_, i64>(0),
-        )
+        .query_map([&ids_json], |r| r.get::<_, i64>(0))
+        .map_err(|_| err("METADATA_DATABASE"))?
+        .collect::<Result<std::collections::HashSet<_>, _>>()
+        .map_err(|_| err("METADATA_DATABASE"))?;
+    let mut enriched_stmt = conn
+        .prepare("SELECT id FROM tracks WHERE tags_enriched<>0 AND id IN (SELECT value FROM json_each(?1))")
+        .map_err(|_| err("METADATA_DATABASE"))?;
+    let enriched = enriched_stmt
+        .query_map([&ids_json], |r| r.get::<_, i64>(0))
         .map_err(|_| err("METADATA_DATABASE"))?
         .collect::<Result<std::collections::HashSet<_>, _>>()
         .map_err(|_| err("METADATA_DATABASE"))?;
@@ -290,6 +297,7 @@ pub fn track_statuses(catalog: &Catalog, ids: &[i64]) -> Result<Vec<MetadataStat
             MetadataStatus {
                 track_id: t.id,
                 enrichment_ignored: ignored.contains(&t.id),
+                tags_enriched: enriched.contains(&t.id),
                 missing_artist: artist_missing(&t.artist),
                 missing_album: t.album.trim().is_empty()
                     || t.album == "未知专辑"
@@ -1161,6 +1169,68 @@ fn apply_prepared(
         }
     }
     result
+}
+
+/// Re-reads tags directly from the audio file, replaces the library row's metadata and clears
+/// `tags_enriched` in a single SQLite transaction. Never modifies the audio file on disk.
+pub fn restore_file_tags(catalog: &Catalog, track_id: i64) -> Result<Track, String> {
+    if track_id <= 0 {
+        return Err(err("METADATA_IDS_INVALID"));
+    }
+    let _guard = catalog.operation.lock().map_err(|_| err("METADATA_BUSY"))?;
+    let existing = catalog
+        .track(track_id)
+        .map_err(|_| err("METADATA_TRACK_MISSING"))?;
+    let path = PathBuf::from(&existing.path);
+    let source = fs::symlink_metadata(&path).map_err(|_| err("METADATA_FILE_INVALID"))?;
+    if !source.is_file() || source.file_type().is_symlink() {
+        return Err(err("METADATA_FILE_INVALID"));
+    }
+    let mut restored = super::metadata::read_track(&path, existing.id)
+        .ok_or_else(|| err("METADATA_AUDIO_UNSUPPORTED"))?;
+    restored.added_at = existing.added_at;
+    let mut batch = [restored];
+    super::library::fill_album_fallbacks(&mut batch);
+    let [restored] = batch;
+
+    let mut conn = catalog.connection().map_err(|_| err("METADATA_DATABASE"))?;
+    let tx = conn.transaction().map_err(|_| err("METADATA_DATABASE"))?;
+    let changed = tx
+        .execute(
+            "UPDATE tracks
+             SET title=?1,artist=?2,album=?3,album_artist=?4,genre=?5,year=?6,
+                 track_number=?7,duration_ms=?8,disc_number=?9,album_source=?10,tags_enriched=0
+             WHERE id=?11",
+            rusqlite::params![
+                restored.title,
+                restored.artist,
+                restored.album,
+                restored.album_artist,
+                restored.genre,
+                restored.year.map(|v| v as i64),
+                restored.track_number.map(|v| v as i64),
+                restored.duration_ms as i64,
+                restored.disc_number.map(|v| v as i64),
+                restored.album_source.as_str(),
+                restored.id,
+            ],
+        )
+        .map_err(|_| err("METADATA_DATABASE"))?;
+    if changed != 1 {
+        return Err(err("METADATA_TRACK_MISSING"));
+    }
+    tx.execute(
+        "DELETE FROM enrichment_cache WHERE track_id=?1 AND ignored=0",
+        [restored.id],
+    )
+    .map_err(|_| err("METADATA_CACHE_WRITE"))?;
+    tx.execute(
+        "UPDATE enrichment_cache SET query_key='',payload_json='',fetched_at=0 WHERE track_id=?1 AND ignored<>0",
+        [restored.id],
+    )
+    .map_err(|_| err("METADATA_CACHE_WRITE"))?;
+    tx.commit().map_err(|_| err("METADATA_DATABASE"))?;
+    Ok(restored)
 }
 
 #[cfg(test)]

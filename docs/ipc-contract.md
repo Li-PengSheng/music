@@ -58,6 +58,8 @@ Rust 是播放位置的权威。界面显示 `position_ms`。拖动进度条只�
 
 - `library_remove_folder` 接收 `{ path: string }`，只接受 summary 中已登记的目录。与扫描共用 `Catalog.operation` 锁，在事务内移除目录记录及该路径下的曲目数据库记录，清理外键关联；按路径分隔符边界匹配，`%` / `_` 按字面量处理。绝不删除或修改磁盘文件，不改变当前 Rust 播放快照或队列。前端二次确认后调用 `removeFolder`，刷新 summary、封面缓存和 `coverEpoch`。
 - `library_playlist_edit` 保留 rename/delete/remove_track，并新增 `action: 'reorder'`，参数 `{ playlistId: number, from: number, to: number }` 为零基完整歌单位置；其余 name/trackId 可省略。Rust 在同一操作锁内检查缺失参数、不存在的歌单、空歌单及越界位置，失败返回错误且不改变顺序；合法同位置为无操作。只更新歌单成员位置，不改变曲库歌曲和文件。旧调用不需要新增参数。
+- `library_playlist_import()` 打开系统文件选择器（`.m3u8` / `.m3u`），在 `Catalog.operation` 锁内解析条目（支持 UTF-8/BOM/自动编码回退、相对路径、`file://` URI 及跨设备同上级目录+文件名唯一回退），仅匹配库内已有曲目并创建去重命名的新歌单；取消返回 `null`，无匹配条目报错且不建空歌单，绝不改写音频或源文件。
+- `library_playlist_export({ playlistId: number })` 打开系统保存对话框导出 UTF-8 `#EXTM3U`（含 `#PLAYLIST` 与 `#EXTINF`），与曲目同目录树时输出便携相对 `/` 路径，否则输出完整路径；取消返回 `null`，成功返回导出曲目数。
 - UI 仅在没有搜索词的歌单中提供上下移菜单与 `Alt+ArrowUp` / `Alt+ArrowDown`。禁用边界与进行中的操作；成功后递增 `library.revision`、重载列表、恢复目标行焦点并播报位置。搜索匹配行不能作为完整歌单索引使用。
 
 ## 桌面歌词窗口
@@ -135,6 +137,7 @@ Rust 是播放位置的权威。界面显示 `position_ms`。拖动进度条只�
 - `metadata_apply_enrichment` 在 `update_library_tags=true` 且成功提交时，同一 `UPDATE tracks` 一并写 `tags_enriched=1`；仅保存 sidecar 或只写音频时不改变该标记。
 - 目录扫描的 `ON CONFLICT(path) DO UPDATE`：现有行 `tags_enriched<>0` 时保留 `title`、`artist`、`album`、`album_artist`、`genre`、`year`、`track_number`、`album_source`，只刷新 `duration_ms`、`disc_number`；`tags_enriched` 与 `added_at` 保持原值。未补全行仍按新扫描值更新。
 - 重扫与重启不改变曲库中已补全的文本，也不改写音频字节；`library_scan` 参数/返回、前端封装和 mock 均未变化。重扫仍通过原生文件夹选择器触发，自动化验收需先确认选择器返回的是测试目录。
+- `metadata_restore_file_tags(track_id: i64) -> Result<LibraryTrack, String>`（JS `restoreFileTags(trackId)`，参数 `{ trackId }`）：在 `Catalog.operation` 锁内先读取音频文件标签，成功后再在单事务内更新库内标签并清除 `tags_enriched=0`（同时清理非忽略候选缓存），绝不修改音频文件；文件缺失或不可读时返回 `METADATA_FILE_INVALID` / `METADATA_AUDIO_UNSUPPORTED` 且不清除原保护标记。`MetadataStatus` 同步返回 `tags_enriched: boolean`。
 
 ## 错误协议
 
@@ -170,6 +173,8 @@ library_home
 library_play
 library_playlist
 library_playlist_edit
+library_playlist_import
+library_playlist_export
 library_progress
 library_query
 library_remove_folder
@@ -186,6 +191,7 @@ listenbrainz_recommendations
 media_status
 metadata_search_candidates
 metadata_apply_enrichment
+metadata_restore_file_tags
 metadata_track_statuses
 metadata_set_enrichment_ignored
 player_artwork

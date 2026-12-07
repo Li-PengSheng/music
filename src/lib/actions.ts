@@ -12,6 +12,8 @@ import {
   Shuffle,
   ArrowUp,
   ArrowDown,
+  Download,
+  Upload,
 } from 'lucide-svelte';
 import {
   playTrack,
@@ -24,6 +26,8 @@ import {
   createPlaylist,
   renamePlaylist,
   deletePlaylist,
+  importPlaylist,
+  exportPlaylist,
   trackDetails,
   scanFolder,
   scanProgress,
@@ -218,6 +222,14 @@ export function playlistMenu(playlist: Playlist): MenuItem[] {
       action: () => playCollection({ playlist: playlist.id }, false, playlist.name),
     },
     { kind: 'separator' },
+    {
+      label: '导出歌单 (M3U8)…',
+      icon: Download,
+      disabled: !playlist.count,
+      action: () => exportPlaylistDialog(playlist),
+    },
+    { label: '导入歌单 (M3U/M3U8)…', icon: Upload, action: () => importPlaylistDialog() },
+    { kind: 'separator' },
     { label: '重命名…', icon: Pencil, action: () => renamePlaylistDialog(playlist) },
     {
       label: '删除歌单…',
@@ -252,7 +264,40 @@ export function localMenu(): MenuItem[] {
       disabled: !library.summary.tracks,
       action: () => playCollection(query, false, LOCAL_COLLECTION.name),
     },
+    { kind: 'separator' },
+    { label: '导入歌单 (M3U/M3U8)…', icon: Upload, action: () => importPlaylistDialog() },
   ];
+}
+
+export async function importPlaylistDialog() {
+  if (!desktopAvailable) {
+    notify('请在 Music Mine 桌面窗口中导入歌单文件');
+    return;
+  }
+  try {
+    const result = await importPlaylist();
+    if (!result) return;
+    await refreshSummary();
+    go({ view: 'playlist', id: result.playlist_id });
+    const extra = result.skipped ? `，跳过 ${result.skipped} 首未匹配` : '';
+    notify(`已导入歌单「${result.name}」（${result.imported} 首${extra}）`);
+  } catch (e) {
+    notifyError(e);
+  }
+}
+
+export async function exportPlaylistDialog(playlist: Playlist) {
+  if (!desktopAvailable) {
+    notify('请在 Music Mine 桌面窗口中导出歌单文件');
+    return;
+  }
+  try {
+    const count = await exportPlaylist(playlist.id);
+    if (count == null) return;
+    notify(`已导出「${playlist.name}」（${count} 首歌曲）`);
+  } catch (e) {
+    notifyError(e);
+  }
 }
 
 export async function newPlaylist(track?: LibraryTrack) {

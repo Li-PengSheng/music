@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { X, Copy, Play, ListEnd, ListPlus, Wand2 } from 'lucide-svelte';
+  import { X, Copy, Play, ListEnd, ListPlus, Wand2, RotateCcw } from 'lucide-svelte';
   import Artwork from './Artwork.svelte';
   import Select from './Select.svelte';
   import IconButton from './IconButton.svelte';
@@ -13,6 +13,9 @@
     playTrack,
     queueAction,
     addToPlaylist,
+    metadataTrackStatuses,
+    restoreFileTags,
+    clearCoverCaches,
     type LibraryTrack,
     type AudioInfo,
   } from '../services/music';
@@ -20,17 +23,29 @@
   import { library, refreshSummary } from '../stores/library.svelte';
   import { errorText, duration, fileSize, channelLayout } from '../utils/format';
   let { track, onclose }: { track: LibraryTrack; onclose: () => void } = $props();
+  let current = $state<LibraryTrack | null>(null);
+  let shown = $derived(current ?? track);
   let cover = $state<string | null>(null);
   let audio = $state<AudioInfo | null>(null);
   let audioError = $state(false);
+  let tagsEnriched = $state(false);
   let busy = $state(false);
   let feedback = $state('');
   let playlist = $state('');
   function enrich() {
-    const trackId = track.id;
+    const trackId = shown.id;
     onclose();
     ui.immersive = false;
     go({ view: 'enrichment', trackId });
+  }
+  async function restoreTags() {
+    const updated = await restoreFileTags(shown.id);
+    current = updated;
+    tagsEnriched = false;
+    clearCoverCaches();
+    library.coverEpoch++;
+    await refreshSummary();
+    feedback = '已恢复按文件标签读取';
   }
   onMount(() => {
     let disposed = false;
@@ -46,6 +61,11 @@
       .catch(() => {
         if (!disposed) audioError = true;
       });
+    void metadataTrackStatuses([track.id])
+      .then((list) => {
+        if (!disposed) tagsEnriched = Boolean(list[0]?.tags_enriched);
+      })
+      .catch(() => {});
     return () => {
       disposed = true;
     };
@@ -77,9 +97,9 @@
     <div class="details-hero">
       <div class="details-cover"><Artwork src={cover} /></div>
       <div class="details-head">
-        <h3 id="song-detail-title">{track.title}</h3>
-        <p>{track.artist || '未知艺术家'}</p>
-        <p class="muted">{track.album || '未知专辑'}</p>
+        <h3 id="song-detail-title">{shown.title}</h3>
+        <p>{shown.artist || '未知艺术家'}</p>
+        <p class="muted">{shown.album || '未知专辑'}</p>
       </div>
     </div>
     <div class="details-actions">
@@ -89,7 +109,7 @@
         disabled={busy}
         onclick={() =>
           run(async () => {
-            await perform(() => playTrack(track.id));
+            await perform(() => playTrack(shown.id));
           })}><Play size={16} fill="currentColor" />播放</button
       >
       <button
@@ -98,32 +118,40 @@
         disabled={busy}
         onclick={() =>
           run(async () => {
-            if (await perform(() => queueAction('add', track.id))) feedback = '已加入播放队列';
+            if (await perform(() => queueAction('add', shown.id))) feedback = '已加入播放队列';
           })}><ListEnd size={16} />加入队列</button
       >
       <button type="button" class="btn btn-secondary" onclick={enrich}
         ><Wand2 size={16} />前往标签补全</button
       >
+      {#if tagsEnriched}
+        <button
+          type="button"
+          class="btn btn-secondary"
+          disabled={busy}
+          onclick={() => run(restoreTags)}><RotateCcw size={16} />恢复文件标签</button
+        >
+      {/if}
     </div>
     <section class="details-section">
       <h4>歌曲信息</h4>
       <dl class="info-grid">
         <dt>专辑</dt>
-        <dd>{track.album || '未知专辑'}</dd>
+        <dd>{shown.album || '未知专辑'}</dd>
         <dt>艺术家</dt>
-        <dd>{track.artist || '未知艺术家'}</dd>
-        {#if track.album_artist && track.album_artist !== track.artist}<dt>专辑艺术家</dt>
-          <dd>{track.album_artist}</dd>{/if}
+        <dd>{shown.artist || '未知艺术家'}</dd>
+        {#if shown.album_artist && shown.album_artist !== shown.artist}<dt>专辑艺术家</dt>
+          <dd>{shown.album_artist}</dd>{/if}
         <dt>时长</dt>
-        <dd class="num">{duration(track.duration_ms)}</dd>
-        {#if track.track_number}<dt>曲目</dt>
+        <dd class="num">{duration(shown.duration_ms)}</dd>
+        {#if shown.track_number}<dt>曲目</dt>
           <dd class="num">
-            {track.disc_number ? track.disc_number + '-' : ''}{track.track_number}
+            {shown.disc_number ? shown.disc_number + '-' : ''}{shown.track_number}
           </dd>{/if}
-        {#if track.year}<dt>年份</dt>
-          <dd class="num">{track.year}</dd>{/if}
-        {#if track.genre}<dt>流派</dt>
-          <dd>{track.genre}</dd>{/if}
+        {#if shown.year}<dt>年份</dt>
+          <dd class="num">{shown.year}</dd>{/if}
+        {#if shown.genre}<dt>流派</dt>
+          <dd>{shown.genre}</dd>{/if}
       </dl>
     </section>
     <section class="details-section">

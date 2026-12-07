@@ -71,6 +71,27 @@ pub async fn metadata_apply_enrichment(
     .await
     .map_err(|_| "METADATA_WORKER".to_string())?
 }
+#[tauri::command]
+pub async fn metadata_restore_file_tags(
+    track_id: i64,
+    state: State<'_>,
+    covers: tauri::State<'_, Arc<crate::artwork::covers::Store>>,
+    player: tauri::State<'_, Shared>,
+) -> Result<library::Track, String> {
+    let catalog = state.inner().clone();
+    let covers = covers.inner().clone();
+    let player = player.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let track = enrichment::restore_file_tags(&catalog, track_id)?;
+        covers.invalidate_track(track.id, std::path::Path::new(&track.path));
+        if let Ok(mut controller) = player.lock() {
+            let _ = controller.execute(Action::RefreshMetadata(queue_track(track.clone())));
+        }
+        Ok(track)
+    })
+    .await
+    .map_err(|_| "METADATA_WORKER".to_string())?
+}
 async fn work<T: Send + 'static>(
     catalog: Arc<Catalog>,
     f: impl FnOnce(&Catalog) -> Result<T, String> + Send + 'static,
@@ -457,6 +478,73 @@ fn edit_playlist(
         }
         _ => Err("不支持的歌单操作".into()),
     }
+}
+#[tauri::command]
+pub async fn library_playlist_import(
+    state: State<'_>,
+) -> Result<Option<collections::ImportPlaylistResult>, String> {
+    let file = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("歌单文件", &["m3u8", "m3u"])
+            .pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(file) = file else {
+        return Ok(None);
+    };
+    work(state.inner().clone(), move |s| {
+        let _guard = s.operation.lock().map_err(|e| e.to_string())?;
+        let conn = s.connection()?;
+        collections::import_m3u(&conn, &file).map(Some)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn library_playlist_export(
+    playlist_id: i64,
+    state: State<'_>,
+) -> Result<Option<usize>, String> {
+    let name = work(state.inner().clone(), move |s| {
+        let conn = s.connection()?;
+        collections::playlist_name(&conn, playlist_id)
+    })
+    .await?;
+    let safe_name: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let default_name = format!(
+        "{}.m3u8",
+        if safe_name.trim().is_empty() {
+            "playlist"
+        } else {
+            safe_name.trim()
+        }
+    );
+    let dest = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_file_name(default_name)
+            .add_filter("M3U8 歌单", &["m3u8", "m3u"])
+            .save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(dest) = dest else {
+        return Ok(None);
+    };
+    work(state.inner().clone(), move |s| {
+        let _guard = s.operation.lock().map_err(|e| e.to_string())?;
+        let conn = s.connection()?;
+        collections::export_m3u8(&conn, playlist_id, &dest).map(Some)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn library_home(state: State<'_>) -> Result<Home, String> {

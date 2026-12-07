@@ -271,6 +271,7 @@ const handlers = {
     trackIds.map((id) => ({
       track_id: id,
       enrichment_ignored: false,
+      tags_enriched: false,
       missing_artist: id % 2 === 1,
       missing_album: id % 2 === 1,
       missing_cover: true,
@@ -398,7 +399,9 @@ const handlers = {
     window.__mockMetadataStatuses ??= {};
     window.__mockMetadataStatuses[p.track_id] = {
       ...window.__mockMetadataStatuses[p.track_id],
-      ...(p.update_library_tags ? { missing_artist: false, missing_album: false } : {}),
+      ...(p.update_library_tags
+        ? { tags_enriched: true, missing_artist: false, missing_album: false }
+        : {}),
       ...(p.save_cover ? { missing_cover: false } : {}),
       ...(p.save_lyrics ? { missing_lyrics: false } : {}),
     };
@@ -417,6 +420,26 @@ const handlers = {
         synced: true,
         source: 'fixture.lrc',
       };
+    if (snapshot.track_id === track.path)
+      snapshot = {
+        ...snapshot,
+        current_track: { ...track },
+        revision: snapshot.revision + 1,
+        metadata_revision: (snapshot.metadata_revision ?? 0) + 1,
+        queue: snapshot.queue.map((t) => (t.path === track.path ? { ...track } : t)),
+      };
+    return { ...track };
+  },
+  metadata_restore_file_tags: ({ trackId }) => {
+    if (!Number.isInteger(trackId) || trackId <= 0) throw 'METADATA_IDS_INVALID';
+    const track = tracks.find((t) => t.id === trackId);
+    if (!track) throw 'METADATA_TRACK_MISSING';
+    metadataCandidateCache.delete(trackId);
+    window.__mockMetadataStatuses ??= {};
+    window.__mockMetadataStatuses[trackId] = {
+      ...window.__mockMetadataStatuses[trackId],
+      tags_enriched: false,
+    };
     if (snapshot.track_id === track.path)
       snapshot = {
         ...snapshot,
@@ -485,6 +508,18 @@ const handlers = {
     if (a.action === 'remove_track' && members[a.playlistId])
       members[a.playlistId] = members[a.playlistId].filter((id) => id !== a.trackId);
     return null;
+  },
+  library_playlist_import: () => {
+    const id = nextPlaylistId++;
+    const name = `导入歌单 ${id}`;
+    playlists.push({ id, name });
+    members[id] = tracks.slice(0, 2).map((t) => t.id);
+    return { playlist_id: id, name, imported: members[id].length, skipped: 0 };
+  },
+  library_playlist_export: (a) => {
+    const list = members[a.playlistId];
+    if (!list) throw '歌单不存在或已被删除';
+    return list.length;
   },
   library_queue_tracks: () => snapshot,
   library_play: ({ id }) => {

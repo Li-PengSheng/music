@@ -2,8 +2,8 @@
   import { onMount } from 'svelte';
   import { aiConfig, desktopAvailable, type AiConfig } from '../services/music';
   let config = $state<AiConfig | null>(null);
-  let baseUrl = $state('https://api.openai.com/v1');
-  let model = $state('gpt-4o-mini');
+  let baseUrl = $state('https://api.deepseek.com/v1');
+  let model = $state('deepseek-chat');
   let apiKey = $state('');
   let busy = $state(false);
   let message = $state('');
@@ -112,7 +112,7 @@
         maxlength="2048"
         required
         disabled={busy || !config}
-        placeholder="https://api.openai.com/v1"
+        placeholder="https://api.deepseek.com/v1"
       /></label
     >
     <label
@@ -122,7 +122,7 @@
         maxlength="128"
         required
         disabled={busy || !config}
-        placeholder="gpt-4o-mini"
+        placeholder="deepseek-chat"
       /></label
     >
     <label
@@ -136,24 +136,28 @@
         placeholder={config?.has_key ? '已保存，留空保留现有密钥' : '填写服务 API Key'}
       /></label
     >
-    <div class="settings-actions">
-      <button type="submit" class="btn btn-secondary" disabled={busy || !config}>保存设置</button>
-      <button
-        type="button"
-        class="btn btn-ghost"
-        disabled={busy || !config?.has_key}
-        onclick={() => void clear()}>清除密钥</button
-      >
+    <div class="form-footer">
+      <div class="form-notes">
+        <p>
+          使用 Chat Completions 兼容地址，可配置 DeepSeek、OpenAI、Gemini、OpenRouter 或本机
+          Ollama；模型需支持工具调用。
+        </p>
+        <p>
+          密钥保存在本机设置文件中。无需密钥的本地服务可填写占位值。对话仅保留在本次控制台会话。
+        </p>
+      </div>
+      <div class="form-buttons">
+        <button
+          type="button"
+          class="btn btn-ghost"
+          disabled={busy || !config?.has_key}
+          onclick={() => void clear()}>清除密钥</button
+        >
+        <button type="submit" class="btn btn-primary" disabled={busy || !config}>保存设置</button>
+      </div>
     </div>
   </form>
-  <p class="settings-note">
-    使用 Chat Completions 兼容地址，可配置 OpenAI、Gemini、DeepSeek、OpenRouter 或本机
-    Ollama；模型需支持工具调用。
-  </p>
-  <p class="settings-note">
-    密钥保存在本机设置文件中。无需密钥的本地服务可填写占位值。对话仅保留在本次控制台会话。
-  </p>
-  <p class="settings-note" role="status" aria-live="polite">{message}</p>
+  <p class="form-status" role="status" aria-live="polite">{message}</p>
 </section>
 
 <style>
@@ -168,11 +172,40 @@
     color: var(--text-2);
     font-size: var(--fs-meta);
   }
+  .form-footer {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-4);
+    flex-wrap: wrap;
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--line);
+  }
+  .form-notes {
+    flex: 1 1 280px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--text-3);
+    font-size: var(--fs-small);
+    line-height: 1.55;
+  }
+  .form-buttons {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+  .form-status {
+    margin-top: var(--space-2);
+    min-height: 1.2em;
+    color: var(--text-2);
+    font-size: var(--fs-small);
+  }
   .ai-form input {
     width: 100%;
     min-width: 0;
-  }
-  .ai-form .settings-actions {
-    flex-wrap: wrap;
   }
 </style>

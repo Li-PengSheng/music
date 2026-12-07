@@ -13,7 +13,7 @@ test('AI settings default off, save masked credentials and clear them without ch
   const toggle = card.getByRole('switch', { name: '启用 AI 助手' });
   await expect(toggle).not.toBeChecked();
   await expect(card.getByLabel('Base URL', { exact: true })).toHaveValue(
-    'https://api.openai.com/v1',
+    'https://api.deepseek.com/v1',
   );
   await card.getByLabel('Base URL', { exact: true }).fill('file:///secret');
   await card.getByRole('button', { name: '保存设置', exact: true }).click();

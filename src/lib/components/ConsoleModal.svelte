@@ -290,7 +290,7 @@
 </script>
 
 <Modal
-  class="dialog-wide"
+  class="dialog-wide console-modal"
   aria-labelledby="console-title"
   {onclose}
   initialFocus="#console-command"
@@ -337,17 +337,36 @@
         >
       </div>
       <span>{view === 'logs' ? '每 2 秒刷新' : '最多 5 轮 · 本次会话'}</span>
-      <button
-        class="btn btn-ghost btn-sm"
-        disabled={refreshing || !desktopAvailable}
-        onclick={() => refresh()}><RefreshCw size={14} />刷新</button
-      >
-      <button class="btn btn-ghost btn-sm" onclick={copySummary}><Copy size={14} />复制摘要</button>
-      <button
-        class="btn btn-ghost btn-sm"
-        disabled={refreshing || !desktopAvailable}
-        onclick={() => refresh(true)}><Trash2 size={14} />清空日志</button
-      >
+      {#if view === 'logs'}
+        <button
+          class="btn btn-ghost btn-sm"
+          disabled={refreshing || !desktopAvailable}
+          onclick={() => refresh()}><RefreshCw size={14} />刷新</button
+        >
+        <button class="btn btn-ghost btn-sm" onclick={copySummary}
+          ><Copy size={14} />复制摘要</button
+        >
+        <button
+          class="btn btn-ghost btn-sm"
+          disabled={refreshing || !desktopAvailable}
+          onclick={() => refresh(true)}><Trash2 size={14} />清空日志</button
+        >
+      {:else}
+        <button class="btn btn-ghost btn-sm" onclick={openSettings}>前往 AI 设置</button>
+        <button
+          class="btn btn-ghost btn-sm"
+          onclick={clearChat}
+          disabled={!events.length && !aiRequest}>清空对话</button
+        >
+        <button
+          class="btn btn-ghost btn-sm"
+          disabled={!aiRequest}
+          onclick={() => {
+            aiRequest?.abort();
+            feedback = 'AI 对话已停止，已完成的操作保留';
+          }}>停止对话</button
+        >
+      {/if}
     </div>
     {#if view === 'logs'}<div
         class="console-logs mono"
@@ -375,25 +394,9 @@
             >
             <div class:mono={event.role === 'tool'}>{event.content}</div>
           </article>
-        {:else}<p>
+        {:else}<p class="console-chat-empty">
             可以直接输入：“找几首爵士乐并开始播放”或“切换到深色宋体”。对话和必要的曲库元数据会发送到设置中的服务地址。
           </p>{/each}
-      </div>
-      <div class="console-chat-actions">
-        <button class="btn btn-ghost btn-sm" onclick={openSettings}>前往 AI 设置</button>
-        <button
-          class="btn btn-ghost btn-sm"
-          onclick={clearChat}
-          disabled={!events.length && !aiRequest}>清空对话</button
-        >
-        <button
-          class="btn btn-ghost btn-sm"
-          disabled={!aiRequest}
-          onclick={() => {
-            aiRequest?.abort();
-            feedback = 'AI 对话已停止，已完成的操作保留';
-          }}>停止对话</button
-        >
       </div>
     {/if}
     {#if refreshError}<p class="console-error">{refreshError}</p>{/if}
@@ -449,18 +452,24 @@
 </Modal>
 
 <style>
+  :global(.console-modal) {
+    width: min(780px, calc(100vw - 32px));
+  }
   .console-views {
     display: flex;
-    gap: 4px;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    border: 1px solid var(--line);
   }
   .console-views [aria-pressed='true'] {
     background: var(--selected);
     color: var(--text);
   }
-  .console-chat-actions {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
+  .console-chat-empty {
+    color: var(--text-2);
+    line-height: 1.7;
   }
   .chat-entry + .chat-entry {
     margin-top: 12px;
@@ -484,15 +493,15 @@
   }
   .console-summary {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px 20px;
-    padding: 12px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 18px;
+    padding: 10px 14px;
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius);
   }
   .console-summary dt {
-    font-size: var(--fs-small);
+    font-size: 11px;
     color: var(--text-3);
   }
   .console-summary dd {
@@ -501,12 +510,20 @@
     overflow-wrap: anywhere;
   }
   .console-media {
-    grid-column: 1 / -1;
+    grid-column: span 2;
+  }
+  @media (max-width: 640px) {
+    .console-summary {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .console-media {
+      grid-column: 1 / -1;
+    }
   }
   .console-toolbar {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     flex-wrap: wrap;
   }
   .console-toolbar > span {
@@ -516,10 +533,10 @@
   }
   .console-logs {
     flex-shrink: 0;
-    height: clamp(100px, 23vh, 220px);
+    height: clamp(148px, 30vh, 280px);
     overflow: auto;
     overscroll-behavior: contain;
-    padding: 12px;
+    padding: 12px 14px;
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius);

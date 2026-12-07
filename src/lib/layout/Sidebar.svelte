@@ -77,7 +77,7 @@
           <button
             type="button"
             class="nav-item"
-            class:active={active === item.view}
+            class:active={active === item.view && !ui.consoleOpen}
             aria-current={active === item.view ? 'page' : undefined}
             onclick={() => go({ view: item.view })}
           >
@@ -95,7 +95,7 @@
           <button
             type="button"
             class="nav-item"
-            class:active={selected}
+            class:active={selected && !ui.consoleOpen}
             aria-current={selected ? 'page' : undefined}
             onclick={() => go({ view: item.view })}
           >
@@ -122,7 +122,7 @@
         <button
           type="button"
           class="nav-item"
-          class:active={active === 'local'}
+          class:active={active === 'local' && !ui.consoleOpen}
           aria-current={active === 'local' ? 'page' : undefined}
           onclick={() => go({ view: 'local' })}
           oncontextmenu={(e) =>
@@ -134,12 +134,13 @@
         </button>
       </li>
       {#each library.summary.playlists as list (list.id)}
-        {@const selected = nav.route.view === 'playlist' && nav.route.id === list.id}
+        {@const selected =
+          !ui.consoleOpen && nav.route.view === 'playlist' && nav.route.id === list.id}
         <li>
           <button
             type="button"
             class="nav-item"
-            class:active={selected}
+            class:active={selected && !ui.consoleOpen}
             aria-current={selected ? 'page' : undefined}
             onclick={() => go({ view: 'playlist', id: list.id })}
             oncontextmenu={(e) => openMenu(e, playlistMenu(list), '歌单「' + list.name + '」操作')}
@@ -156,13 +157,6 @@
           </button>
         </li>
       {/each}
-      {#if library.loaded && !library.summary.playlists.length}
-        <li>
-          <button type="button" class="nav-item nav-item-muted" onclick={() => newPlaylist()}
-            ><Plus size={18} /><span class="nav-label">新建歌单</span></button
-          >
-        </li>
-      {/if}
     </ul>
   </nav>
 
@@ -180,7 +174,7 @@
     <button
       type="button"
       class="nav-item"
-      class:active={active === 'settings'}
+      class:active={active === 'settings' && !ui.consoleOpen}
       aria-current={active === 'settings' ? 'page' : undefined}
       onclick={() => go({ view: 'settings' })}
     >

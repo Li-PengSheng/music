@@ -277,7 +277,9 @@
       height: 56px;
       border-radius: var(--radius-sm);
       overflow: hidden;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+      box-shadow:
+        0 2px 8px rgba(0, 0, 0, 0.4),
+        inset 0 0 0 1px var(--line-strong);
     }
 
     .pb-cover:disabled {
@@ -325,7 +327,8 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 4px;
+      justify-content: center;
+      gap: 6px;
       min-width: 0;
       max-width: 640px;
       width: 100%;
@@ -391,7 +394,7 @@
       display: flex;
       align-items: center;
       justify-content: flex-end;
-      gap: var(--space-1);
+      gap: 6px;
       min-width: 0;
     }
 
@@ -399,6 +402,9 @@
       display: flex;
       align-items: center;
       gap: 4px;
+      margin-left: 4px;
+      padding-left: 8px;
+      border-left: 1px solid var(--line);
       min-width: 0;
     }
 

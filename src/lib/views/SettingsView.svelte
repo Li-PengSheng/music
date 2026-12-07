@@ -156,7 +156,7 @@
   let scanning = $derived(!!library.progress?.running);
 </script>
 
-<header class="page-header">
+<header class="page-header settings-header">
   <div>
     <h2 class="page-title">设置</h2>
     <p class="page-meta">Music Mine v0.1.0 · 本地音乐库</p>
@@ -219,30 +219,28 @@
 
   <section class="settings-card" aria-labelledby="set-playback">
     <h3 id="set-playback">播放</h3>
-    <dl class="settings-list">
+    <div class="settings-row">
       <div>
-        <dt>音频输出</dt>
-        <dd>
-          <div class="output-picker" title="选择音频输出设备">
-            <span aria-hidden="true">{outputLabel}</span>
-            <div class="output-control">
-              <Select
-                label="音频输出设备"
-                bind:value={outputChoice}
-                options={outputOptions}
-                disabled={!desktopReady || changingOutput || player.busy}
-                onchange={changeOutput}
-              />
-            </div>
-          </div>
-        </dd>
+        <strong>音频输出</strong>
+        <p>当前：{outputLabel}</p>
       </div>
+      <div class="output-control">
+        <Select
+          label="音频输出设备"
+          bind:value={outputChoice}
+          options={outputOptions}
+          disabled={!desktopReady || changingOutput || player.busy}
+          onchange={changeOutput}
+        />
+      </div>
+    </div>
+    <div class="settings-row">
       <div>
-        <dt>Windows 媒体控制</dt>
-        <dd>{media}</dd>
+        <strong>Windows 媒体控制</strong>
+        <p>播放队列、进度、音量和播放模式会自动保存，重新启动后保持暂停。</p>
       </div>
-    </dl>
-    <p class="settings-note">播放队列、进度、音量和播放模式会自动保存，重新启动后保持暂停。</p>
+      <span class="settings-value">{media}</span>
+    </div>
   </section>
 
   <section class="settings-card" aria-labelledby="set-appearance">
@@ -358,37 +356,31 @@
     overflow-wrap: anywhere;
     text-align: left;
   }
-  /* Retain the compact actual-device readout. Hover or keyboard focus reveals
-     the existing Select at the same position without changing the row height. */
-  .output-picker {
-    position: relative;
-  }
   .output-control {
-    position: absolute;
-    right: 0;
-    top: 50%;
-    transform: translateY(-50%);
+    flex-shrink: 0;
     width: min(260px, 45vw);
-    opacity: 0;
   }
   .output-control :global(.select-trigger) {
     width: 100%;
   }
-  .output-picker:hover .output-control,
-  .output-picker:focus-within .output-control {
-    opacity: 1;
-  }
-  .output-picker:hover > span,
-  .output-picker:focus-within > span {
-    visibility: hidden;
+  .settings-value {
+    color: var(--text-2);
+    font-size: var(--fs-meta);
+    text-align: right;
+    overflow-wrap: anywhere;
   }
   :global {
     /* ============================================================ settings */
+    .settings-header,
+    .settings {
+      max-width: 780px;
+      margin-inline: auto;
+    }
+
     .settings {
       display: flex;
       flex-direction: column;
       gap: var(--space-4);
-      max-width: 760px;
     }
 
     .settings-card {
@@ -439,7 +431,8 @@
       right: 6px;
       top: 50%;
       transform: translateY(-50%);
-      opacity: 0;
+      opacity: 0.68;
+      transition: opacity var(--dur-fast) var(--ease);
     }
     .folder-list li:hover .folder-remove,
     .folder-list li:focus-within .folder-remove {

@@ -212,7 +212,7 @@ test('right-click menus differ for songs, the built-in collection, a playlist, a
   page,
 }) => {
   await side(page).getByRole('button', { name: /^歌曲/ }).click();
-  await page.locator('.track-row', { hasText: '测试歌曲 3' }).click({ button: 'right' });
+  await page.locator('.track-row').nth(2).click({ button: 'right' });
   await expect(page.getByRole('menuitem', { name: '播放', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
 

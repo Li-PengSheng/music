@@ -129,27 +129,29 @@
         disabled={busy || !config}
       /></label
     >
-    <div class="settings-actions">
-      <button
-        type="submit"
-        class="btn btn-secondary"
-        disabled={busy || !config || (!token && !config.token_configured)}>保存并测试连接</button
-      >
-      <button
-        type="button"
-        class="btn btn-ghost"
-        disabled={busy || !config?.token_configured}
-        onclick={() => void clearToken()}>清除凭证</button
-      >
+    <div class="form-footer">
+      <div class="form-notes">
+        <p>
+          Token 仅保存在本机设置文件中。待上传 {config?.pending_count ?? 0} 条。关闭后，已发出的请求可能仍会完成。
+        </p>
+        <p>当前接入 ListenBrainz；如需同步 Last.fm，可在 ListenBrainz 网站关联账户。</p>
+      </div>
+      <div class="form-buttons">
+        <button
+          type="button"
+          class="btn btn-ghost"
+          disabled={busy || !config?.token_configured}
+          onclick={() => void clearToken()}>清除凭证</button
+        >
+        <button
+          type="submit"
+          class="btn btn-primary"
+          disabled={busy || !config || (!token && !config.token_configured)}>保存并测试连接</button
+        >
+      </div>
     </div>
   </form>
-  <p class="settings-note">
-    Token 仅保存在本机设置文件中。待上传 {config?.pending_count ?? 0} 条。关闭后，已发出的请求可能仍会完成。
-  </p>
-  <p class="settings-note">
-    当前接入 ListenBrainz；如需同步 Last.fm，可在 ListenBrainz 网站关联账户。
-  </p>
-  <p class="settings-note" role="status" aria-live="polite">{message}</p>
+  <p class="form-status" role="status" aria-live="polite">{message}</p>
 </section>
 
 <style>
@@ -157,6 +159,38 @@
     display: grid;
     gap: var(--space-4);
     margin-top: var(--space-4);
+  }
+  .form-footer {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-4);
+    flex-wrap: wrap;
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--line);
+  }
+  .form-notes {
+    flex: 1 1 280px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--text-3);
+    font-size: var(--fs-small);
+    line-height: 1.55;
+  }
+  .form-buttons {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+  .form-status {
+    margin-top: var(--space-2);
+    min-height: 1.2em;
+    color: var(--text-2);
+    font-size: var(--fs-small);
   }
   .scrobble-form label {
     display: grid;
@@ -173,8 +207,5 @@
     background: var(--surface);
     color: var(--text);
     font: inherit;
-  }
-  .scrobble-form .settings-actions {
-    flex-wrap: wrap;
   }
 </style>

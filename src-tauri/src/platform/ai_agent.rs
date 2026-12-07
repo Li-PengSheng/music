@@ -101,8 +101,8 @@ impl Config {
             base_url: p
                 .ai_base_url
                 .clone()
-                .unwrap_or_else(|| "https://api.openai.com/v1".into()),
-            model: p.ai_model.clone().unwrap_or_else(|| "gpt-4o-mini".into()),
+                .unwrap_or_else(|| "https://api.deepseek.com/v1".into()),
+            model: p.ai_model.clone().unwrap_or_else(|| "deepseek-chat".into()),
             has_key: p.ai_api_key.as_ref().is_some_and(|k| !k.is_empty()),
             revision,
         }
@@ -576,7 +576,7 @@ mod tests {
         let p: crate::platform::desktop::Preferences = serde_json::from_str("{}").unwrap();
         let json = serde_json::to_value(p).unwrap();
         assert_eq!(json["ai_enabled"], false);
-        assert_eq!(json["ai_base_url"], "https://api.openai.com/v1");
-        assert_eq!(json["ai_model"], "gpt-4o-mini");
+        assert_eq!(json["ai_base_url"], "https://api.deepseek.com/v1");
+        assert_eq!(json["ai_model"], "deepseek-chat");
     }
 }

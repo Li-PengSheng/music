@@ -251,11 +251,11 @@
     }
 
     .status-dot {
-      width: 7px;
-      height: 7px;
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
-      background: var(--accent);
-      box-shadow: 0 0 0 3px var(--accent-soft);
+      background: var(--status-ok);
+      box-shadow: 0 0 0 3px var(--status-ok-soft);
     }
 
     .local-status.offline .status-dot {

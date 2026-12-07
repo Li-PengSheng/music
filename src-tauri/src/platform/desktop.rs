@@ -55,9 +55,9 @@ impl Default for Preferences {
             listenbrainz_username: None,
             listenbrainz_enabled: false,
             ai_enabled: false,
-            ai_base_url: Some("https://api.openai.com/v1".into()),
+            ai_base_url: Some("https://api.deepseek.com/v1".into()),
             ai_api_key: None,
-            ai_model: Some("gpt-4o-mini".into()),
+            ai_model: Some("deepseek-chat".into()),
         }
     }
 }

@@ -35,7 +35,9 @@
 
   let sorts = $state<Record<string, string>>({});
   let sort = $derived(
-    sorts[key] ?? memory.get(key)?.sort ?? (route.view === 'artist' ? 'album' : 'added'),
+    sorts[key] ??
+      memory.get(key)?.sort ??
+      (route.view === 'artist' ? 'album' : route.view === 'songs' ? 'title' : 'added'),
   );
   function changeSort(next: string) {
     sorts[key] = next;
@@ -102,8 +104,8 @@
     else if (artist) openMenu(target, artistMenu(artist), '艺术家操作');
   }
   const sortOptions = [
-    { value: 'added', label: '最近添加' },
     { value: 'title', label: '标题' },
+    { value: 'added', label: '最近添加' },
     { value: 'artist', label: '艺术家' },
     { value: 'album', label: '专辑与曲序' },
     { value: 'duration', label: '时长' },

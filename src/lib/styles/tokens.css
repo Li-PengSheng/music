@@ -118,6 +118,8 @@
   --art-to: #1d2421;
   --art-icon: #6f7d72;
   --glow: rgba(185, 214, 155, 0.06);
+  --status-ok: #6db887;
+  --status-ok-soft: rgba(109, 184, 135, 0.16);
   --ambient-a: 0.32;
   --ambient-b: 0.12;
 
@@ -230,6 +232,8 @@
   --art-to: #d3dbd0;
   --art-icon: #76837a;
   --glow: rgba(82, 112, 90, 0.06);
+  --status-ok: #4e9a69;
+  --status-ok-soft: rgba(78, 154, 105, 0.16);
   --ambient-a: 0.2;
   --ambient-b: 0.08;
 

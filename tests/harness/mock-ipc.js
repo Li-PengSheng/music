@@ -95,8 +95,8 @@ let listenBrainz = {
 };
 let ai = {
   enabled: false,
-  base_url: 'https://api.openai.com/v1',
-  model: 'gpt-4o-mini',
+  base_url: 'https://api.deepseek.com/v1',
+  model: 'deepseek-chat',
   has_key: false,
   revision: 0,
   ...window.__mockAiConfig,

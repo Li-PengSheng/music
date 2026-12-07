@@ -215,6 +215,7 @@ pub fn add_to_playlist(conn: &Connection, playlist_id: i64, track_id: i64) -> Re
 
 /// Append many tracks in order, skipping those already in the playlist, in one
 /// transaction. Returns how many were added.
+#[cfg(test)]
 pub fn add_many_to_playlist(
     conn: &Connection,
     playlist_id: i64,
@@ -417,15 +418,18 @@ fn parent_file_key(raw: &str) -> Option<(String, String)> {
     Some((parent, file))
 }
 
-fn resolve_entry_path(base_dir: &Path, entry: &str) -> String {
-    let cleaned = if let Some(rest) = entry.strip_prefix("file:///") {
+fn decode_entry_uri(entry: &str) -> String {
+    if let Some(rest) = entry.strip_prefix("file:///") {
         percent_decode(rest)
     } else if let Some(rest) = entry.strip_prefix("file://") {
         percent_decode(rest)
     } else {
         entry.to_owned()
-    };
-    let os_like = cleaned.replace('/', "\\");
+    }
+}
+
+fn resolve_entry_path(base_dir: &Path, decoded: &str) -> String {
+    let os_like = decoded.replace('/', "\\");
     let path = Path::new(&os_like);
     let is_windows_abs = os_like.as_bytes().get(1) == Some(&b':') || os_like.starts_with(r"\\");
     if is_windows_abs || path.is_absolute() {
@@ -497,9 +501,10 @@ pub fn import_m3u(conn: &Connection, file_path: &Path) -> Result<ImportPlaylistR
     let mut seen = HashSet::new();
     let mut skipped = 0usize;
     for entry in &entries {
-        let resolved = resolve_entry_path(base_dir, entry);
+        let decoded = decode_entry_uri(entry);
+        let resolved = resolve_entry_path(base_dir, &decoded);
         let found = exact_index.get(&resolved).copied().or_else(|| {
-            parent_file_key(entry).and_then(|key| fallback_index.get(&key).copied().flatten())
+            parent_file_key(&decoded).and_then(|key| fallback_index.get(&key).copied().flatten())
         });
         if let Some(id) = found {
             if seen.insert(id) {
@@ -521,8 +526,30 @@ pub fn import_m3u(conn: &Connection, file_path: &Path) -> Result<ImportPlaylistR
             .to_owned()
     });
     let name = next_available_playlist_name(conn, &raw_name)?;
-    let playlist_id = create_playlist(conn, &name)?;
-    let imported = add_many_to_playlist(conn, playlist_id, &matched)?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let now = now_secs();
+    tx.execute(
+        "INSERT INTO playlists (name, created_at) VALUES (?1, ?2)",
+        params![&name, now],
+    )
+    .map_err(|e| e.to_string())?;
+    let playlist_id = tx.last_insert_rowid();
+    let mut imported = 0usize;
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position, added_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .map_err(|e| e.to_string())?;
+        for (pos, id) in matched.iter().enumerate() {
+            let rows = stmt
+                .execute(params![playlist_id, id, pos as i64, now])
+                .map_err(|e| e.to_string())?;
+            imported += rows;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(ImportPlaylistResult {
         playlist_id,
         name,
@@ -611,7 +638,14 @@ pub fn export_m3u8(conn: &Connection, playlist_id: i64, dest_path: &Path) -> Res
         count += 1;
     }
 
-    let temp = dest_path.with_extension("m3u8.tmp");
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp = dest_dir.join(format!(
+        ".musicmine-m3u8-{}-{unique}.tmp",
+        std::process::id()
+    ));
     std::fs::write(&temp, content.as_bytes()).map_err(|_| "写入歌单文件失败".to_string())?;
     if std::fs::rename(&temp, dest_path).is_err() {
         let _ = std::fs::remove_file(&temp);
@@ -837,17 +871,17 @@ mod tests {
             vec![jay_id, eason_id]
         );
 
-        // Cross-device Android-style paths with UTF-8 BOM and one missing entry.
+        // Cross-device Android-style paths (including percent-encoded file:// URI) with UTF-8 BOM.
         let phone_m3u = dir.join("手机歌单.m3u8");
-        let bom_content = "\u{FEFF}#EXTM3U\r\n#EXTINF:215,陈奕迅 - 十年\r\n/storage/emulated/0/Music/陈奕迅/十年.mp3\r\n/storage/emulated/0/Music/不存在/缺歌.flac\r\n";
+        let bom_content = "\u{FEFF}#EXTM3U\r\n#EXTINF:215,陈奕迅 - 十年\r\n/storage/emulated/0/Music/陈奕迅/十年.mp3\r\nfile:///storage/emulated/0/Music/%E5%91%A8%E6%9D%B0%E4%BC%A6/%E6%99%B4%E5%A4%A9.flac\r\n/storage/emulated/0/Music/不存在/缺歌.flac\r\n";
         std::fs::write(&phone_m3u, bom_content.as_bytes()).unwrap();
         let phone_res = import_m3u(&conn, &phone_m3u).unwrap();
         assert_eq!(phone_res.name, "手机歌单");
-        assert_eq!(phone_res.imported, 1);
+        assert_eq!(phone_res.imported, 2);
         assert_eq!(phone_res.skipped, 1);
         assert_eq!(
             playlist_track_ids(&conn, phone_res.playlist_id),
-            vec![eason_id]
+            vec![eason_id, jay_id]
         );
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -22,7 +22,7 @@ TASK-31-PRESERVE-ENRICHED-TAGS-ON-RESCAN 已实现并归档：[任务记录](tas
 - **Controller 锁内 I/O 尚存**：execute 包含标签读取、音频线程屏障和同步 playback-v1.json 保存，State 也可能处理 EOF。已移出的只是额外桌面偏好写盘，不能称为全局零锁内 I/O。拆分需保留 revision、EOF 与落盘顺序。
 - Catalog 初始化/operation 锁刻意覆盖 schema 与写事务；网络不在这些锁内。主控制线程依 exiting 停止但未 join，AI 在途 spawn_blocking 不能强制取消；真实退出时序尚未验收。
 - 显式补全成功会失效前后端封面缓存，主窗口按 metadata_revision 刷新；应用之外改写文件仍可能需要重新扫描/重启。SMTC 同路径封面缓存未在本任务实机验收。
-- **补全标记不可清除**：某行一旦 `tags_enriched=1`，重扫会一直保留库内文本标签；用户在应用外修改该音频标签后不会被扫描覆盖，目前没有“恢复按文件标签重扫/清除标记”的入口。需要时作为单独任务设计。
+- 已补齐「恢复文件标签」能力（`metadata_restore_file_tags` 与歌曲详情入口）：对 `tags_enriched=1` 的曲目先重读音频文件标签，再在单事务内更新库内字段并清除保护标记，绝不修改音频文件。
 - 超过 512KB 的 WebP/GIF，以及 BMP、TIFF、AVIF、HEIC 仍不展示封面。
 - 凭证在 desktop-v1.json 明文保存，未接入系统凭据库；LogBuffer 文件出口若启用会保留原始路径，当前 Controller 的 Player::new(None) 未启用该出口。Console 返回绝对目录脱敏，专用配置不返回凭证。自选远端 HTTP AI 服务的链路不加密，宜使用 HTTPS 或本机。
 
@@ -48,8 +48,8 @@ Review 和自动/浏览器门禁不构成完整发布。上述 Windows 与外网
 | 技术栈与版本 | Rust、Tauri v2、Svelte 5 Runes、TypeScript、Vite、Tailwind v4，产品版本 0.1.0 |
 | UI 基础 | bits-ui 适配 Select / ContextMenu / Modal，原生 range Slider，Floating UI tooltip；无 shadcn-svelte、Vitest、WebdriverIO、TanStack Virtual、tauri-specta |
 | 播放权威 | Rust 带 revision 快照，经 player.accept 接收；约 200ms 轮询，前端不插值推进进度；control 防并发播放命令 |
-| IPC | 业务 invoke 集中 music.ts；45 个注册、43 个前端封装，例外 library_cover / library_favorite；WindowControls 直接使用官方窗口 API |
-| 本地曲库 | 扫描、搜索、歌曲/专辑/艺术家、歌单管理与排序、移除文件夹库内记录；重扫对已补全行保留库内文本标签、只刷新时长/碟号，tags_enriched 与 added_at 不变；旧版数据库导入全链路删除，schema 增量升级保留 |
+| IPC | 业务 invoke 集中 music.ts；48 个注册、46 个前端封装，例外 library_cover / library_favorite；WindowControls 直接使用官方窗口 API |
+| 本地曲库 | 扫描、多关键词与路径/格式/流派/年份搜索、歌曲（默认标题排序）/专辑/艺术家、歌单管理/排序与 M3U/M3U8 导入导出、移除文件夹库内记录；重扫对已补全行保留库内文本标签、只刷新时长/碟号，支持详情页恢复按文件标签读取并清除 `tags_enriched`；旧版数据库导入全链路删除，schema 增量升级保留 |
 | 在线补全 | 独立双栏工作台，详情跳转、默认近7天新入库/最近添加优先/无新歌回退四类缺失、可恢复忽略、串行批处理/取消；MB+iTunes合并、LRCLIB反哺、后缀重试、来源标记与可编辑目标。共享Store保留会话/草稿，revision增量同步；SQLite候选缓存七天、显式强刷，忽略标记独立于候选有效期。默认曲库和缺失sidecar（.lrc / .cover.jpg），音频/覆盖独立opt-in；库标签写入置 tags_enriched，重扫不覆盖；无自动后台补全 |
 | 解码能力 | Symphonia default-features=false，显式 mp3 / flac / wav / pcm / adpcm；MP3/FLAC/PCM WAV fixture 已有，ADPCM 没有专用 fixture，不承诺所有 WAV 编码 |
 | 外观 | palette 与 theme 独立：celadon / cinnabar / azure / amber × light/dark/system；默认浅色 celadon。font 独立：harmony / puhuiti / serif / kaiti / system，仅使用本机字体及回退 |

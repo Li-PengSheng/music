@@ -24,7 +24,7 @@
   import { errorText, duration, fileSize, channelLayout } from '../utils/format';
   let { track, onclose }: { track: LibraryTrack; onclose: () => void } = $props();
   let current = $state<LibraryTrack | null>(null);
-  let shown = $derived(current ?? track);
+  let shown = $derived(current?.id === track.id ? current : track);
   let cover = $state<string | null>(null);
   let audio = $state<AudioInfo | null>(null);
   let audioError = $state(false);

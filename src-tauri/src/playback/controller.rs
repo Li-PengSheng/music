@@ -855,12 +855,14 @@ impl Controller {
     }
     fn sync_shuffle_state(&mut self) {
         let current = self.track.as_ref().map(|t| t.path.as_str());
+        let queue_paths: std::collections::HashSet<&str> =
+            self.queue.iter().map(|t| t.path.as_str()).collect();
         self.shuffle_history
-            .retain(|p| self.queue.iter().any(|t| &t.path == p));
+            .retain(|p| queue_paths.contains(p.as_str()));
         let mut seen = std::collections::HashSet::with_capacity(self.shuffle_upcoming.len());
         self.shuffle_upcoming.retain(|p| {
             Some(p.as_str()) != current
-                && self.queue.iter().any(|t| &t.path == p)
+                && queue_paths.contains(p.as_str())
                 && seen.insert(p.clone())
         });
     }
